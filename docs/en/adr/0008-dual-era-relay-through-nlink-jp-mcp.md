@@ -249,6 +249,8 @@ Errors: a failed refresh delivers the first `-32020`. A removed tool is logged o
 7. Real-peer E2E on the final code, and one independent pre-release pass (against this ADR).
 8. Release (minor: 0.4.0 — a new dependency and changed behaviour).
 
+> Note (2026-11-29): a legacy upstream's refusal of the era probe is told by `httpwire.Tracker.IsEraProbe` (nlink-jp/mcp v0.4.0) and logged as the fallback. The relay does not spell `"server/discover"` itself (organization ADR-031 §4, issue nlink-jp/mcp-bridge#3).
+
 ## Consequences
 
 - mcp-bridge reaches a modern-only upstream whenever its client is dual-era, and speaks to legacy upstreams
