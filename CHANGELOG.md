@@ -6,6 +6,25 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Changed
+
+- A legacy upstream's refusal of the era probe is told by nlink-jp/mcp's
+  `Tracker.IsEraProbe` rather than by comparing the method with
+  `"server/discover"` here (organization ADR-031 §4). The log reads as
+  before.
+
+### Fixed
+
+- Through nlink-jp/mcp v0.4.0: a rebuilt `tools/list` and the bodies the
+  relay delivers or synthesizes for a non-2xx answer keep `<`, `>` and `&`
+  (they arrived as `\u003c` and the like), so a request id comes back byte
+  for byte; a request whose id is not JSON is answered with a `null` id
+  instead of an empty body.
+
+### Dependencies
+
+- `github.com/nlink-jp/mcp` v0.4.0 (was v0.3.0).
+
 ## [0.4.4] - 2026-11-28
 
 ### Changed

@@ -342,9 +342,11 @@ func (t *httpTransport) route(resp *http.Response, out *outgoing) error {
 		}
 		return nil
 	case httpwire.Synthesized:
-		if out.method == "server/discover" {
+		if out.id != nil && t.tracker.IsEraProbe(out.id) {
 			// The usual answer of a legacy server to the era probe: the
-			// client falls back to initialize. Not a failure.
+			// client falls back to initialize. Not a failure. The Tracker
+			// knows the probe (before Incoming forgets the id), so the relay
+			// names no method of its own (organization ADR-031 §4).
 			t.logf("upstream did not answer server/discover (HTTP %d): a legacy server; the client falls back to initialize", status)
 		} else {
 			t.logf("upstream answered HTTP %d without a JSON-RPC message; answering the request with -32603", status)

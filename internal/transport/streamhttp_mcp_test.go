@@ -387,6 +387,27 @@ func TestALegacyAnswerToTheEraProbeIsLoggedAsTheFallback(t *testing.T) {
 	}
 }
 
+// Another request refused the same way is a failure, and the log says so:
+// the fallback message is for the era probe alone, which the Tracker names.
+func TestARefusalOfAnotherRequestIsNotLoggedAsTheFallback(t *testing.T) {
+	var rec recorder
+	srv := rec.server(t, func(w http.ResponseWriter, _ string) {
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprint(w, "JSON RPC not handled")
+	})
+	var logs syncBuffer
+	tr, _ := NewHTTP(srv.URL, WithLogs(&logs))
+	defer tr.Close()
+
+	_ = tr.Send([]byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{` + modernMeta + `}}`))
+	if got := receiveWithin(t, tr, time.Second); !strings.Contains(got, "-32603") {
+		t.Errorf("answer %s", got)
+	}
+	if strings.Contains(logs.String(), "a legacy server") || !strings.Contains(logs.String(), "answering the request") {
+		t.Errorf("log %q", logs.String())
+	}
+}
+
 // ADR-0008 §11.1: a request that would stay unanswered gets -32603.
 func TestRequestsThatWouldStayUnansweredAreAnswered(t *testing.T) {
 	cases := []struct {
