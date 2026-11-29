@@ -677,6 +677,18 @@ func TestSynthesizedAnswersKeepTheIDsSpelling(t *testing.T) {
 	for name, answer := range map[string]func(w http.ResponseWriter){
 		"synthesized": func(w http.ResponseWriter) { w.WriteHeader(http.StatusOK) },
 		"corrected":   func(w http.ResponseWriter) { jsonAnswer(w, `{"jsonrpc":"2.0","id":null,"result":{"x":"<&>"}}`) },
+		// Through nlink-jp/mcp's Classify (v0.4.0 keeps HTML characters):
+		// an error made from a non-JSON body, and an upstream error whose
+		// id is rewritten to the request's.
+		"classified": func(w http.ResponseWriter) {
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, "<html>bad & worse</html>")
+		},
+		"rewritten": func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"x <y> & z"}}`)
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var rec recorder
