@@ -236,7 +236,7 @@ MCP の処理には届かない。本文はそのままにする。ADR-030 §6 �
 7. 実機の E2E を最終のコードで行い、リリース前の独立検証を 1 回（この ADR に照らして）。
 8. リリース（minor: 0.4.0。依存の追加と振る舞いの変更のため）。
 
-> 追記（2026-11-29）: 旧方式の上流が新方式の探りを断ったことは、`httpwire.Tracker.IsEraProbe`（nlink-jp/mcp v0.4.0）で見分けてログに書く。中継は `"server/discover"` を自分で綴らない（組織 ADR-031 §4、issue nlink-jp/mcp-bridge#3）。
+> 追記（2026-11-29）: 旧方式の上流が新方式の探りを断ったことは、`httpwire.Tracker.IsEraProbe`（nlink-jp/mcp v0.4.0）で見分けてログに書く。中継は `"server/discover"` を自分で綴らない（組織 ADR-031 §4、issue nlink-jp/mcp-bridge#3）。待っている要求が `Tracker` の上限（1024）を超えて探りの記録が押し出されると、その断りは失敗としてログに書かれる。届く答えは同じで、変わるのはログの 1 行だけである。
 
 ## Consequences
 

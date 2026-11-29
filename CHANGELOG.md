@@ -18,8 +18,7 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Through nlink-jp/mcp v0.4.0: a rebuilt `tools/list` and the bodies the
   relay delivers or synthesizes for a non-2xx answer keep `<`, `>` and `&`
   (they arrived as `\u003c` and the like), so a request id comes back byte
-  for byte; a request whose id is not JSON is answered with a `null` id
-  instead of an empty body.
+  for byte.
 
 ### Dependencies
 
