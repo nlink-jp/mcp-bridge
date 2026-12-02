@@ -6,6 +6,8 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-02
+
 ### Added
 
 - **`oauth.clientMetadataUrl`: log in with a Client ID Metadata Document**
@@ -467,6 +469,7 @@ endpoint.
 - Out of scope by decision, not omission: governance gates, audit receipts,
   telemetry export, tool masking, and the client_credentials flow.
 
+[0.5.0]: https://github.com/nlink-jp/mcp-bridge/compare/v0.4.5...v0.5.0
 [0.4.5]: https://github.com/nlink-jp/mcp-bridge/compare/v0.4.4...v0.4.5
 [0.4.4]: https://github.com/nlink-jp/mcp-bridge/compare/v0.4.3...v0.4.4
 [0.4.3]: https://github.com/nlink-jp/mcp-bridge/compare/v0.4.2...v0.4.3
