@@ -80,17 +80,22 @@ func (s *Server) PinnedCertSHA256() []byte {
 // A block with a ClientID and neither URL sits between the two: the client is
 // the registered one, and the endpoints and scopes come from what the server
 // publishes (ADR-0006).
+//
+// A block with a ClientMetadataURL names a Client ID Metadata Document: the
+// document's URL is the client_id, the client is public, and the endpoints are
+// always discovered (ADR-0010).
 type OAuth struct {
-	AuthorizeURL     string            `json:"authorizeUrl,omitempty"`
-	TokenURL         string            `json:"tokenUrl,omitempty"`
-	ClientID         string            `json:"clientId,omitempty"`
-	ClientSecret     string            `json:"clientSecret,omitempty"`
-	Scopes           []string          `json:"scopes,omitempty"`
-	ExtraParams      map[string]string `json:"extraParams,omitempty"`
-	CallbackPort     int               `json:"callbackPort,omitempty"`
-	CallbackScheme   string            `json:"callbackScheme,omitempty"`
-	CallbackHost     string            `json:"callbackHost,omitempty"`
-	ClientAuthMethod string            `json:"clientAuthMethod,omitempty"`
+	AuthorizeURL      string            `json:"authorizeUrl,omitempty"`
+	TokenURL          string            `json:"tokenUrl,omitempty"`
+	ClientID          string            `json:"clientId,omitempty"`
+	ClientMetadataURL string            `json:"clientMetadataUrl,omitempty"`
+	ClientSecret      string            `json:"clientSecret,omitempty"`
+	Scopes            []string          `json:"scopes,omitempty"`
+	ExtraParams       map[string]string `json:"extraParams,omitempty"`
+	CallbackPort      int               `json:"callbackPort,omitempty"`
+	CallbackScheme    string            `json:"callbackScheme,omitempty"`
+	CallbackHost      string            `json:"callbackHost,omitempty"`
+	ClientAuthMethod  string            `json:"clientAuthMethod,omitempty"`
 }
 
 // TokenCommand runs an external command whose stdout is a Bearer token.
@@ -131,7 +136,7 @@ func (s *Server) AuthMode() AuthMode {
 // the request for discovery.
 func (o *OAuth) isEmpty() bool {
 	return o.AuthorizeURL == "" && o.TokenURL == "" && o.ClientID == "" &&
-		o.ClientSecret == "" && len(o.Scopes) == 0 && len(o.ExtraParams) == 0 &&
+		o.ClientMetadataURL == "" && o.ClientSecret == "" && len(o.Scopes) == 0 && len(o.ExtraParams) == 0 &&
 		o.CallbackPort == 0 && o.CallbackScheme == "" && o.CallbackHost == "" &&
 		o.ClientAuthMethod == ""
 }
@@ -333,6 +338,53 @@ func (o *OAuth) problems(name string) []error {
 		errs = append(errs, fmt.Errorf("server %q: "+format, append([]any{name}, args...)...))
 	}
 
+	if o.ClientMetadataURL != "" {
+		o.metadataDocumentProblems(add)
+	} else {
+		o.preRegisteredProblems(add)
+	}
+
+	if o.CallbackPort != 0 && (o.CallbackPort < 1 || o.CallbackPort > 65535) {
+		add("oauth.callbackPort must be between 1 and 65535, got %d", o.CallbackPort)
+	}
+
+	switch o.CallbackScheme {
+	case "", "http", "https":
+	default:
+		add("oauth.callbackScheme must be \"http\" or \"https\", got %q", o.CallbackScheme)
+	}
+
+	switch o.CallbackHost {
+	case "", "127.0.0.1", "localhost":
+	default:
+		add("oauth.callbackHost must be \"127.0.0.1\" or \"localhost\", got %q", o.CallbackHost)
+	}
+
+	switch o.ClientAuthMethod {
+	case "", "post", "basic", "none":
+		if o.ClientMetadataURL != "" {
+			if o.ClientAuthMethod != "" && o.ClientAuthMethod != "none" {
+				add("oauth.clientAuthMethod must be \"none\" or absent with oauth.clientMetadataUrl, got %q: "+
+					"a client metadata document client has no secret to present", o.ClientAuthMethod)
+			}
+			break
+		}
+		if o.ClientAuthMethod == "basic" && o.ClientSecret == "" {
+			add("oauth.clientAuthMethod \"basic\" requires oauth.clientSecret")
+		}
+		if o.ClientAuthMethod == "none" && o.ClientSecret != "" {
+			add("oauth.clientAuthMethod \"none\" forbids oauth.clientSecret (use \"post\" or \"basic\" for a confidential client)")
+		}
+	default:
+		add("oauth.clientAuthMethod must be \"post\", \"basic\", or \"none\", got %q", o.ClientAuthMethod)
+	}
+
+	return errs
+}
+
+// preRegisteredProblems checks the client and the endpoints of a block that
+// names its client by clientId.
+func (o *OAuth) preRegisteredProblems(add func(string, ...any)) {
 	// A block with anything in it describes a pre-registered client, and that
 	// needs the client's ID. The endpoints are another matter: write both, or
 	// leave both out and they are taken from what the server publishes
@@ -340,7 +392,8 @@ func (o *OAuth) problems(name string) []error {
 	// configured, not enough to say which was meant.
 	if o.ClientID == "" {
 		add("oauth.clientId is required for a pre-registered OAuth client " +
-			"(use \"oauth\": {} to discover the endpoints and register a client instead)")
+			"(or oauth.clientMetadataUrl for a Client ID Metadata Document; " +
+			"use \"oauth\": {} to discover the endpoints and register a client instead)")
 	}
 	switch {
 	case o.AuthorizeURL == "" && o.TokenURL != "":
@@ -369,36 +422,58 @@ func (o *OAuth) problems(name string) []error {
 			add("%s must be an https URL, got %q", field.name, field.value)
 		}
 	}
+}
 
-	if o.CallbackPort != 0 && (o.CallbackPort < 1 || o.CallbackPort > 65535) {
-		add("oauth.callbackPort must be between 1 and 65535, got %d", o.CallbackPort)
+// metadataDocumentProblems checks a block that names its client by a Client
+// ID Metadata Document (ADR-0010). The rules for a clientId block do not apply
+// to it, so that one mistake reports one error.
+func (o *OAuth) metadataDocumentProblems(add func(string, ...any)) {
+	if err := CheckClientMetadataURL(o.ClientMetadataURL); err != nil {
+		add("oauth.clientMetadataUrl %v", err)
 	}
+	if o.ClientID != "" {
+		add("oauth.clientId and oauth.clientMetadataUrl cannot both be set: it would be unclear which is sent as the client_id")
+	}
+	if o.ClientSecret != "" {
+		add("oauth.clientSecret cannot be used with oauth.clientMetadataUrl: a client metadata document client has no secret")
+	}
+	if o.AuthorizeURL != "" || o.TokenURL != "" {
+		add("oauth.authorizeUrl and oauth.tokenUrl cannot be used with oauth.clientMetadataUrl: " +
+			"its endpoints are always discovered, which is where support for the document is checked")
+	}
+	if _, ok := o.ExtraParams["resource"]; ok {
+		add("oauth.extraParams cannot set \"resource\" with oauth.clientMetadataUrl: mcp-bridge sends it")
+	}
+}
 
-	switch o.CallbackScheme {
-	case "", "http", "https":
-	default:
-		add("oauth.callbackScheme must be \"http\" or \"https\", got %q", o.CallbackScheme)
+// CheckClientMetadataURL applies the conditions a Client ID Metadata Document
+// URL must meet (draft-ietf-oauth-client-id-metadata-document §3): https, a
+// host, a path other than "/", and no user information, fragment, or "." or
+// ".." segment. A query is discouraged there, not forbidden, so it passes.
+func CheckClientMetadataURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		return fmt.Errorf("must be an https URL with a host, got %q", raw)
 	}
-
-	switch o.CallbackHost {
-	case "", "127.0.0.1", "localhost":
-	default:
-		add("oauth.callbackHost must be \"127.0.0.1\" or \"localhost\", got %q", o.CallbackHost)
+	if u.User != nil {
+		return fmt.Errorf("must not contain a user name or password, got %q", raw)
 	}
-
-	switch o.ClientAuthMethod {
-	case "", "post", "basic", "none":
-	default:
-		add("oauth.clientAuthMethod must be \"post\", \"basic\", or \"none\", got %q", o.ClientAuthMethod)
+	if u.Fragment != "" || strings.Contains(raw, "#") {
+		return fmt.Errorf("must not contain a fragment, got %q", raw)
 	}
-	if o.ClientAuthMethod == "basic" && o.ClientSecret == "" {
-		add("oauth.clientAuthMethod \"basic\" requires oauth.clientSecret")
+	path := u.EscapedPath()
+	if path == "" || path == "/" {
+		return fmt.Errorf("must have a path other than \"/\", got %q", raw)
 	}
-	if o.ClientAuthMethod == "none" && o.ClientSecret != "" {
-		add("oauth.clientAuthMethod \"none\" forbids oauth.clientSecret (use \"post\" or \"basic\" for a confidential client)")
+	// Segments are compared as written: an encoded dot is still a dot to the
+	// server that resolves the path.
+	for _, segment := range strings.Split(path, "/") {
+		switch strings.ToLower(segment) {
+		case ".", "..", "%2e", "%2e%2e", ".%2e", "%2e.":
+			return fmt.Errorf("must not contain a \".\" or \"..\" path segment, got %q", raw)
+		}
 	}
-
-	return errs
+	return nil
 }
 
 // isProtocolHeader reports whether name is one of the MCP protocol headers

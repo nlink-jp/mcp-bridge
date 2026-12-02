@@ -372,3 +372,83 @@ func TestProtocolHeadersCannotBeConfigured(t *testing.T) {
 		}
 	}
 }
+
+const cimdURL = "https://example.org/mcp-bridge/client-metadata.json"
+
+// A block naming a Client ID Metadata Document is a configured client whose
+// endpoints are discovered (ADR-0010).
+func TestClientMetadataURLIsAccepted(t *testing.T) {
+	for _, block := range []string{
+		`{"clientMetadataUrl":"` + cimdURL + `"}`,
+		`{"clientMetadataUrl":"` + cimdURL + `","clientAuthMethod":"none","scopes":["a","offline_access"],"callbackHost":"localhost","callbackPort":53121,"extraParams":{"prompt":"consent"}}`,
+		// A query is discouraged by the draft, not forbidden.
+		`{"clientMetadataUrl":"https://example.org/doc?v=1"}`,
+	} {
+		f := mustLoad(t, `{"servers":{"s":{"url":"https://e.example.com/mcp","oauth":`+block+`}}}`)
+		o := f.Servers["s"].OAuth
+		if !o.DiscoversEndpoints() {
+			t.Errorf("%s: the block is not seen as discovering its endpoints", block)
+		}
+		if got := f.Servers["s"].AuthMode(); got != AuthOAuthConfigured {
+			t.Errorf("%s: AuthMode = %q, want %q", block, got, AuthOAuthConfigured)
+		}
+	}
+}
+
+// Each mistake in a client metadata document block reports exactly one error,
+// including the combinations the clientId rules would also catch.
+func TestClientMetadataURLProblemsReportOneErrorEach(t *testing.T) {
+	cases := []struct {
+		name string
+		o    OAuth
+		want string
+	}{
+		{"not https", OAuth{ClientMetadataURL: "http://example.org/doc"}, "must be an https URL with a host"},
+		{"no host", OAuth{ClientMetadataURL: "https:///doc"}, "must be an https URL with a host"},
+		{"not a URL", OAuth{ClientMetadataURL: "https://exa mple.org/doc"}, "must be an https URL with a host"},
+		{"no path", OAuth{ClientMetadataURL: "https://example.org"}, `path other than "/"`},
+		{"root path", OAuth{ClientMetadataURL: "https://example.org/"}, `path other than "/"`},
+		{"dot segment", OAuth{ClientMetadataURL: "https://example.org/a/./doc"}, `"." or ".." path segment`},
+		{"dotdot segment", OAuth{ClientMetadataURL: "https://example.org/a/../doc"}, `"." or ".." path segment`},
+		{"encoded dot segment", OAuth{ClientMetadataURL: "https://example.org/a/%2E%2e/doc"}, `"." or ".." path segment`},
+		{"userinfo", OAuth{ClientMetadataURL: "https://u:p@example.org/doc"}, "user name or password"},
+		{"fragment", OAuth{ClientMetadataURL: "https://example.org/doc#x"}, "fragment"},
+		{"empty fragment", OAuth{ClientMetadataURL: "https://example.org/doc#"}, "fragment"},
+		{"with clientId", OAuth{ClientMetadataURL: cimdURL, ClientID: "id"}, "cannot both be set"},
+		{"with a secret", OAuth{ClientMetadataURL: cimdURL, ClientSecret: "s"}, "has no secret"},
+		{"with both endpoints", OAuth{ClientMetadataURL: cimdURL, AuthorizeURL: "https://a.example.com/a", TokenURL: "https://a.example.com/t"}, "always discovered"},
+		{"with one endpoint", OAuth{ClientMetadataURL: cimdURL, AuthorizeURL: "https://a.example.com/a"}, "always discovered"},
+		{"with an http endpoint", OAuth{ClientMetadataURL: cimdURL, TokenURL: "http://a.example.com/t"}, "always discovered"},
+		{"basic", OAuth{ClientMetadataURL: cimdURL, ClientAuthMethod: "basic"}, `must be "none" or absent`},
+		{"post", OAuth{ClientMetadataURL: cimdURL, ClientAuthMethod: "post"}, `must be "none" or absent`},
+		{"unknown method", OAuth{ClientMetadataURL: cimdURL, ClientAuthMethod: "jwt"}, `must be "post", "basic", or "none"`},
+		{"resource in extraParams", OAuth{ClientMetadataURL: cimdURL, ExtraParams: map[string]string{"resource": "https://x"}}, `cannot set "resource"`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			errs := tc.o.problems("s")
+			if len(errs) != 1 {
+				t.Fatalf("got %d errors, want 1: %v", len(errs), errs)
+			}
+			if !strings.Contains(errs[0].Error(), tc.want) {
+				t.Errorf("error %q does not contain %q", errs[0], tc.want)
+			}
+		})
+	}
+}
+
+// The callback rules hold for both kinds of configured client.
+func TestClientMetadataURLKeepsTheCallbackRules(t *testing.T) {
+	msg := loadErr(t, `{"servers":{"s":{"url":"https://e.example.com/mcp","oauth":{"clientMetadataUrl":"`+cimdURL+`","callbackHost":"::1"}}}}`)
+	if !strings.Contains(msg, `callbackHost must be "127.0.0.1" or "localhost"`) {
+		t.Errorf("error %q does not refuse the callback host", msg)
+	}
+}
+
+// The message for a block with no client names both ways of naming one.
+func TestMissingClientNamesTheMetadataDocument(t *testing.T) {
+	msg := loadErr(t, `{"servers":{"s":{"url":"https://e.example.com/mcp","oauth":{"scopes":["a"]}}}}`)
+	if !strings.Contains(msg, "oauth.clientId is required") || !strings.Contains(msg, "oauth.clientMetadataUrl") {
+		t.Errorf("error %q does not name both clientId and clientMetadataUrl", msg)
+	}
+}
