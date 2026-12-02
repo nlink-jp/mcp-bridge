@@ -7,7 +7,9 @@ require a pre-registered OAuth client (client_id + client_secret + fixed
 redirect URI). Its scope is deliberately limited to providers that do not
 support RFC 7591 Dynamic Client Registration — Slack's official MCP server,
 GitHub Apps, Microsoft Entra ID — because MCP clients handle DCR-capable servers
-natively.
+natively. Servers that admit only the Client ID Metadata Document URLs their
+administrators allow are in scope too, as a form of pre-registration with a
+public client (ADR-0010).
 
 Downstream is always stdio; upstream is always Streamable HTTP. The reverse
 direction is not supported.
@@ -23,7 +25,9 @@ direction is not supported.
   a Microsoft Agent 365 server in their tenant (login, tool listing, token
   renewal); the maintainers have no tenant, so that run cannot be repeated
   here. What the server answered is in section 6 of
-  `docs/en/history/v0.3.0-design.md`.
+  `docs/en/history/v0.3.0-design.md`. The Client ID Metadata Document route
+  (ADR-0010) has been run only against the test fixtures; no real server has
+  allowed a document for it yet.
 
 ## Build and test
 
@@ -53,13 +57,15 @@ internal/transport/          Streamable HTTP client (OAuth token provider hook;
                              retry; a client.Conn for inspect)
 internal/bridge/             stdio relay: the client's era passes through
                              (lines through nlink-jp/mcp/wire)
-internal/oauth/              authorization_code + PKCE, discovery, DCR, token store
+internal/oauth/              authorization_code + PKCE, discovery, DCR, token store,
+                             client metadata document check (metadatadoc.go)
 internal/tokencmd/           Bearer tokens from an external command
 internal/cli/                Subcommand bodies (run, list, login, logout, inspect)
 scripts/docs-mirror-check.sh Verifies docs/en and docs/ja are structural mirrors
 docs/en/, docs/ja/           Three-layer docs (adr / reference / history);
-                             holds the RFP, the ADRs, the Slack, GitHub and
-                             Entra ID setup guides under reference/, and
+                             holds the RFP, the ADRs, the Slack, GitHub,
+                             Entra ID and client metadata document setup
+                             guides under reference/, and
                              the design notes of releases under history/
 ```
 
@@ -104,12 +110,33 @@ docs/en/, docs/ja/           Three-layer docs (adr / reference / history);
   authenticated connection that way. `TestHeadersAccompanyATokenCommand` pins
   it; the authentication table in the README reads as exclusive at a glance,
   which is why the note is there.
-- **An `oauth` block has three shapes**, told apart by keys and not by a mode:
+- **An `oauth` block has four shapes**, told apart by keys and not by a mode:
   empty (discover and register), `clientId` with both URLs (nothing
   discovered), `clientId` with neither URL (endpoints and scopes discovered,
-  nothing registered, no `clientSecret` allowed). `AuthMode` shows the last
-  two alike, as `oauth`; `OAuth.DiscoversEndpoints` tells them apart.
+  nothing registered, no `clientSecret` allowed), and `clientMetadataUrl`
+  (ADR-0010: the document URL is the `client_id`, endpoints always discovered,
+  no secret, method `none`). `AuthMode` shows the last three alike, as
+  `oauth`; `OAuth.DiscoversEndpoints` and `ClientMetadataURL` tell them apart.
+  A `clientMetadataUrl` block skips the `clientId` rules in `problems` so that
+  one mistake reports one error.
+- **A client metadata document login is held to more than other logins**
+  (ADR-0010), and only it: the authorization server must publish
+  `client_id_metadata_document_supported` and
+  `authorization_response_iss_parameter_supported`, its metadata's `issuer`
+  must equal the identifier it was found for, and the authorization
+  response's `iss` must equal that issuer before the code is exchanged. The
+  document's URL is the same `client_id` at every authorization server, so
+  without `iss` a forwarded request hands the code to another token endpoint
+  (`TestMixUpIsStopped`). `resource` goes with the authorization request,
+  the code exchange and renewals, from `Discovered.Resource`. Discovery stores
+  the document URL as `Discovered.ClientID` (other configured clients store
+  none) because `run` compares it with the configuration —
+  `TestLoginAndSessionWithAClientMetadataDocument` runs a real login into a
+  session so a field the login forgets to store shows. Do not extend the
+  `issuer`/`iss` checks or `resource` to other configurations: see the next
+  item.
 - **Three things the MCP specification asks for are left out on purpose**
+  for every configuration but a client metadata document
   (ADR-0006): the RFC 8707 `resource` parameter, refusing an authorization
   server that does not advertise PKCE support, and checking the metadata's
   `issuer`. Each would stop Microsoft Entra ID from connecting or cannot be

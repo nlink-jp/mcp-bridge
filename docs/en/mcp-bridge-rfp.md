@@ -9,6 +9,8 @@ A bridge that lets stdio-only MCP clients (Claude Code, Claude Desktop, and the 
 
 Claude Code already handles `type: "http"` MCP servers with DCR-based OAuth on its own, so this tool's scope is deliberately narrowed to the providers that a client's built-in OAuth cannot reach: the official Slack MCP server, GitHub Apps, Microsoft Entra ID, and similar.
 
+- *Amended by ADR-0010 (2026-12-02):* servers that admit only the Client ID Metadata Document URLs their administrators allow are in scope as a form of pre-registration. That client is public, with no secret; `oauth.clientMetadataUrl` names its document.
+
 The target user is an operator who can register an OAuth app in the provider's own admin console. Distribution to users without that administrative access is not a goal.
 
 This project extracts only the bridging half of mcp-guardian into a new repository. Governance gates, receipt auditing, and telemetry are not carried over.
@@ -110,6 +112,8 @@ Supported authentication methods:
 | Static header | Put `Authorization` (or similar) directly in `headers` |
 | `tokenCommand` | Run an external command to obtain a Bearer token (for short-lived tokens) |
 | OAuth2 authorization_code | Always PKCE. Supports both pre-registered confidential clients and DCR |
+
+- *Amended by ADR-0010 (2026-12-02):* authorization_code also takes a public client named by a Client ID Metadata Document (`oauth.clientMetadataUrl`).
 
 **client_credentials (M2M) is out of scope** — it has no role in a stdio bridge launched by a local client.
 
@@ -245,6 +249,7 @@ Reason: a single-purpose CLI that composes with other tools, in the same family 
 **Claude Code / MCP clients**
 
 - Claude Code handles `type: "http"` MCP servers with DCR-based OAuth directly. DCR-capable providers are therefore not the primary target here (discovery is retained so they work, but this is not the recommended route). The README states that boundary rather than overstating the tool's reach.
+  - *Amended by ADR-0010 (2026-12-02):* a server that takes Client ID Metadata Documents but admits only the URLs its administrators allow is not open in that sense, and is in scope.
 
 ---
 
@@ -265,7 +270,7 @@ What actually delivers value in practice is one thing: connecting a stdio client
 
 **Redefining what gets extracted** — What should be extracted is not a *proxy* (in the MITM sense) but a **transport bridge** (stdio to Streamable HTTP plus OAuth). Unless the name states the reality plainly, the same growth happens again. Measured by line count, the bridge side is about 2,600 lines and the discarded side about 2,550 — almost an even split. The heart of what is kept is the OAuth implementation, around 1,500 lines, and it is the most valuable asset in the repository.
 
-**Narrowing the scope** — Because Claude Code handles `type: "http"` with DCR-based OAuth directly, defining this as "a bridge for HTTP MCP servers in general" leaves little value. Restricting it to providers that lack DCR and demand a pre-registered confidential client leaves a narrow but solid purpose.
+**Narrowing the scope** — Because Claude Code handles `type: "http"` with DCR-based OAuth directly, defining this as "a bridge for HTTP MCP servers in general" leaves little value. Restricting it to providers that lack DCR and demand a pre-registered confidential client leaves a narrow but solid purpose. *(ADR-0010, 2026-12-02: a Client ID Metadata Document URL allowed by the server's administrators is a form of that pre-registration, with a public client.)*
 
 **Choosing a direction** — Four options were considered:
 
