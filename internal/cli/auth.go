@@ -141,6 +141,13 @@ func oauthProvider(srv *config.Server, name string, logs io.Writer) (*oauth.Prov
 		if !ok {
 			return nil, fmt.Errorf("server %q has no OAuth endpoints configured and nothing was discovered yet: run \"mcp-bridge login %s\"", name, name)
 		}
+		// Only a client metadata document login records a resource. Its
+		// tokens belong to the document's client and are renewed with the
+		// resource, which this configuration no longer names.
+		if discovered.Resource != "" {
+			return nil, fmt.Errorf("the login stored for %q was made with a client metadata document, which the configuration no longer names: run \"mcp-bridge login %s\"",
+				name, name)
+		}
 		if cfg.TokenURL == "" {
 			// The stored endpoint was discovered, and is held to the condition
 			// discovery applies: an earlier version stored whatever it was

@@ -405,6 +405,7 @@ func TestClientMetadataURLProblemsReportOneErrorEach(t *testing.T) {
 	}{
 		{"not https", OAuth{ClientMetadataURL: "http://example.org/doc"}, "must be an https URL with a host"},
 		{"no host", OAuth{ClientMetadataURL: "https:///doc"}, "must be an https URL with a host"},
+		{"a port and no host", OAuth{ClientMetadataURL: "https://:443/doc"}, "must be an https URL with a host"},
 		{"not a URL", OAuth{ClientMetadataURL: "https://exa mple.org/doc"}, "must be an https URL with a host"},
 		{"no path", OAuth{ClientMetadataURL: "https://example.org"}, `path other than "/"`},
 		{"root path", OAuth{ClientMetadataURL: "https://example.org/"}, `path other than "/"`},
@@ -445,10 +446,14 @@ func TestClientMetadataURLKeepsTheCallbackRules(t *testing.T) {
 	}
 }
 
-// The message for a block with no client names both ways of naming one.
+// The message for a block with no client names both ways of naming one, and
+// is the only one.
 func TestMissingClientNamesTheMetadataDocument(t *testing.T) {
-	msg := loadErr(t, `{"servers":{"s":{"url":"https://e.example.com/mcp","oauth":{"scopes":["a"]}}}}`)
-	if !strings.Contains(msg, "oauth.clientId is required") || !strings.Contains(msg, "oauth.clientMetadataUrl") {
+	errs := (&OAuth{Scopes: []string{"a"}}).problems("s")
+	if len(errs) != 1 {
+		t.Fatalf("got %d errors, want 1: %v", len(errs), errs)
+	}
+	if msg := errs[0].Error(); !strings.Contains(msg, "oauth.clientId is required") || !strings.Contains(msg, "oauth.clientMetadataUrl") {
 		t.Errorf("error %q does not name both clientId and clientMetadataUrl", msg)
 	}
 }

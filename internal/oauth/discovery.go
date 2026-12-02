@@ -159,7 +159,11 @@ func checkDiscoveredURL(rawURL string, allowHTTP bool) error {
 // single-use client records — visible and confusing in an admin console.
 func discover(req discoveryRequest) (*Discovered, error) {
 	if req.clientID == "" {
-		if cached, ok := loadDiscovery(req.cachePath); ok && cached.ClientID != "" &&
+		// A stored result with a resource is a client metadata document
+		// login's: its client_id is the document's URL, not a client this
+		// discovery registered, and reusing it would skip what such a login
+		// checks.
+		if cached, ok := loadDiscovery(req.cachePath); ok && cached.ClientID != "" && cached.Resource == "" &&
 			cached.RedirectURI == req.redirectURI && cached.ServerURL == req.serverURL {
 			fmt.Fprintf(req.out, "Reusing the client registered earlier for %s.\n", req.redirectURI)
 			cached.report = discoveryReport{client: clientReused}

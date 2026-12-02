@@ -188,3 +188,33 @@ func TestSessionWithAClientMetadataDocumentNeedsItsOwnLogin(t *testing.T) {
 		})
 	}
 }
+
+// The other way round: a configuration that no longer names the document
+// does not renew the document's login as another client, without its
+// resource.
+func TestOtherClientsDoNotTakeOverADocumentLogin(t *testing.T) {
+	for name, block := range map[string]string{
+		"discover and register": `{}`,
+		"a client id":           `{"clientId":"entra-client"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := writeConfig(t, `{"servers":{"tracker":{"url":"https://e.example.com/mcp","oauth":`+block+`}}}`)
+			srv, err := loadServer(cfg, "tracker")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := config.EnsureStateDir("tracker"); err != nil {
+				t.Fatal(err)
+			}
+			discoveryPath, _ := config.DiscoveryPath("tracker")
+			stored := `{"token_url":"https://login.example.com/token","client_id":"` + testDocumentURL + `","resource":"https://e.example.com/mcp"}`
+			if err := os.WriteFile(discoveryPath, []byte(stored), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err = oauthProvider(srv, "tracker", &bytes.Buffer{})
+			if err == nil || !strings.Contains(err.Error(), "made with a client metadata document") {
+				t.Errorf("err = %v, want it to ask for a login", err)
+			}
+		})
+	}
+}

@@ -452,7 +452,7 @@ func (o *OAuth) metadataDocumentProblems(add func(string, ...any)) {
 // ".." segment. A query is discouraged there, not forbidden, so it passes.
 func CheckClientMetadataURL(raw string) error {
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.Host == "" {
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" {
 		return fmt.Errorf("must be an https URL with a host, got %q", raw)
 	}
 	if u.User != nil {

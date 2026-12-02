@@ -30,6 +30,37 @@ type metadataDocument struct {
 	ResponseTypes                     *[]string       `json:"response_types"`
 }
 
+// metadataDocumentMembers are the member names metadataDocument reads, as
+// the authorization server matches them: exactly, case included.
+var metadataDocumentMembers = []string{
+	"client_id", "client_name", "redirect_uris", "client_secret", "client_secret_expires_at",
+	"token_endpoint_auth_methods_supported", "token_endpoint_auth_method", "grant_types", "response_types",
+}
+
+// parseMetadataDocument reads a document's members by their exact names.
+// encoding/json matches struct fields regardless of case, which would read
+// "CLIENT_ID" as client_id and pass a document the authorization server
+// rejects; so only exactly named members reach the struct.
+func parseMetadataDocument(body []byte) (metadataDocument, error) {
+	var doc metadataDocument
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(body, &members); err != nil {
+		return doc, err
+	}
+	exact := make(map[string]json.RawMessage, len(metadataDocumentMembers))
+	for _, name := range metadataDocumentMembers {
+		if value, ok := members[name]; ok {
+			exact[name] = value
+		}
+	}
+	filtered, err := json.Marshal(exact)
+	if err != nil {
+		return doc, err
+	}
+	err = json.Unmarshal(filtered, &doc)
+	return doc, err
+}
+
 // checkMetadataDocument fetches the client metadata document a login is about
 // to name as its client_id and checks it the way the authorization server
 // will, before a browser is opened (ADR-0010).
@@ -100,8 +131,8 @@ func checkMetadataDocument(client *http.Client, documentURL, redirectURI string,
 			documentURL, len(body), metadataDocumentReadLimit)
 	}
 
-	var doc metadataDocument
-	if err := json.Unmarshal(body, &doc); err != nil {
+	doc, err := parseMetadataDocument(body)
+	if err != nil {
 		return fmt.Errorf("the client metadata document at %s is not a JSON object of the expected shape: %v",
 			documentURL, err)
 	}

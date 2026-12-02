@@ -3,6 +3,7 @@ package oauth
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -198,6 +199,23 @@ func cfgRedirect(out string) string {
 	return rest[:strings.Index(rest, " ")]
 }
 
+// A document that lists the exact redirect URI, port included, matches it
+// as written.
+func TestDocumentWithTheExactRedirectURI(t *testing.T) {
+	p, d := newCIMDProvider(t)
+	port := freePort(t)
+	exact := fmt.Sprintf("http://127.0.0.1:%d/callback", port)
+	d.set(func(d *docServer) { d.doc["redirect_uris"] = []string{exact} })
+	cfg, out, _ := cimdLogin(t, p, d)
+	cfg.Settings.CallbackPort = port
+	if _, err := Login(cfg); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if want := "  redirect URI " + exact + " matches " + exact + " (exact)\n"; !strings.Contains(out.String(), want) {
+		t.Errorf("output lacks %q:\n%s", want, out)
+	}
+}
+
 // What the authorization server must publish is checked before a browser
 // opens, and no client is registered in its place.
 func TestClientMetadataDocumentNeedsWhatTheAuthorizationServerPublishes(t *testing.T) {
@@ -288,9 +306,28 @@ func TestDocumentRedirectAndErrorStopTheLogin(t *testing.T) {
 	t.Run("not found", func(t *testing.T) {
 		p, d := newCIMDProvider(t)
 		d.set(func(d *docServer) { d.status = http.StatusNotFound })
-		cfg, _, _ := cimdLogin(t, p, d)
+		cfg, _, opened := cimdLogin(t, p, d)
 		if _, err := Login(cfg); err == nil || !strings.Contains(err.Error(), "answers HTTP 404") {
 			t.Fatalf("err = %v", err)
+		}
+		if n := d.hitsOn(docPath); n != 1 {
+			t.Errorf("document requested %d times, want 1", n)
+		}
+		if *opened {
+			t.Error("a browser was opened")
+		}
+	})
+	t.Run("member names differ in case", func(t *testing.T) {
+		p, d := newCIMDProvider(t)
+		d.set(func(d *docServer) {
+			d.raw = `{"CLIENT_ID":"` + d.docURL() + `","client_name":"n","redirect_uris":["http://127.0.0.1/callback"]}`
+		})
+		cfg, _, opened := cimdLogin(t, p, d)
+		if _, err := Login(cfg); err == nil || !strings.Contains(err.Error(), "it has no client_id") {
+			t.Fatalf("err = %v, want the CLIENT_ID member not taken for client_id", err)
+		}
+		if *opened {
+			t.Error("a browser was opened")
 		}
 	})
 	t.Run("not an object", func(t *testing.T) {
@@ -319,20 +356,36 @@ func TestUnreachableDocumentOnlyWarns(t *testing.T) {
 
 func TestDocumentWarningsLetTheLoginGoOn(t *testing.T) {
 	p, d := newCIMDProvider(t)
-	d.set(func(d *docServer) {
-		d.doc["grant_types"] = []string{"authorization_code"}
-		d.doc["logo_uri"] = "https://example.org/" + strings.Repeat("x", metadataDocumentReadLimit)
-	})
+	d.set(func(d *docServer) { d.doc["grant_types"] = []string{"authorization_code"} })
 	cfg, out, _ := cimdLogin(t, p, d)
 	if _, err := Login(cfg); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	for _, want := range []string{
-		"Authorization servers are advised to read no more than 5120",
-		"grant_types does not include refresh_token",
-	} {
-		if !strings.Contains(out.String(), want) {
-			t.Errorf("output lacks %q:\n%s", want, out)
+	if want := "grant_types does not include refresh_token"; !strings.Contains(out.String(), want) {
+		t.Errorf("output lacks %q:\n%s", want, out)
+	}
+}
+
+// The size warning starts one byte past what authorization servers are
+// advised to read.
+func TestDocumentSizeWarningBoundary(t *testing.T) {
+	for _, size := range []int{metadataDocumentReadLimit, metadataDocumentReadLimit + 1} {
+		p, d := newCIMDProvider(t)
+		d.set(func(d *docServer) {
+			head := `{"client_id":"` + d.docURL() + `","client_name":"n","redirect_uris":["http://127.0.0.1/callback"],"logo_uri":"`
+			tail := `"}`
+			d.raw = head + strings.Repeat("x", size-len(head)-len(tail)) + tail
+			if len(d.raw) != size {
+				t.Fatalf("built %d bytes, want %d", len(d.raw), size)
+			}
+		})
+		cfg, out, _ := cimdLogin(t, p, d)
+		if _, err := Login(cfg); err != nil {
+			t.Fatalf("%d bytes: %v\n%s", size, err, out)
+		}
+		warned := strings.Contains(out.String(), "advised to read no more than 5120")
+		if warned != (size > metadataDocumentReadLimit) {
+			t.Errorf("%d bytes: warned = %v", size, warned)
 		}
 	}
 }
@@ -495,41 +548,79 @@ func TestMixUpIsStopped(t *testing.T) {
 }
 
 func TestResourceComesFromTheServersMetadata(t *testing.T) {
-	t.Run("a leading part of the url", func(t *testing.T) {
-		p, d := newCIMDProvider(t)
-		p.route(prmPath, serveJSON(map[string]any{"resource": p.URL, "authorization_servers": []string{p.URL}}))
-		cfg, out, _ := cimdLogin(t, p, d)
-		if _, err := Login(cfg); err != nil {
-			t.Fatalf("%v\n%s", err, out)
-		}
-		if got := p.tokenForm.Get("resource"); got != p.URL {
-			t.Errorf("resource = %q, want the metadata's %q", got, p.URL)
-		}
-	})
-	t.Run("the named authorization server is missing", func(t *testing.T) {
-		p, d := newCIMDProvider(t)
-		p.route(prmPath, serveJSON(map[string]any{"resource": p.URL, "authorization_servers": []string{p.URL + "/no-such-tenant"}}))
-		cfg, out, _ := cimdLogin(t, p, d)
-		if _, err := Login(cfg); err != nil {
-			t.Fatalf("%v\n%s", err, out)
-		}
-		if got := p.authorizeReq.Get("resource"); got != p.URL {
-			t.Errorf("resource = %q, want the metadata's %q", got, p.URL)
-		}
-	})
-	t.Run("no metadata", func(t *testing.T) {
-		p, d := newCIMDProvider(t)
-		p.route("/mcp", challengeWith(`Bearer`))
-		p.route(prmPath, http.NotFound)
-		cfg, out, _ := cimdLogin(t, p, d)
-		if _, err := Login(cfg); err != nil {
-			t.Fatalf("%v\n%s", err, out)
-		}
-		stored, _ := loadDiscovery(cfg.DiscoveryPath)
-		if got := p.tokenForm.Get("resource"); got != cfg.ServerURL || stored.Resource != cfg.ServerURL {
-			t.Errorf("resource = %q, stored %q, want the url %q", got, stored.Resource, cfg.ServerURL)
-		}
-	})
+	// want returns the resource the case should send, given the provider.
+	cases := []struct {
+		name  string
+		setup func(p *fakeProvider)
+		want  func(p *fakeProvider, cfg LoginConfig) string
+	}{
+		{
+			"a leading part of the url",
+			func(p *fakeProvider) {
+				p.route(prmPath, serveJSON(map[string]any{"resource": p.URL, "authorization_servers": []string{p.URL}}))
+			},
+			func(p *fakeProvider, _ LoginConfig) string { return p.URL },
+		},
+		{
+			"the named authorization server is missing",
+			func(p *fakeProvider) {
+				p.route(prmPath, serveJSON(map[string]any{"resource": p.URL, "authorization_servers": []string{p.URL + "/no-such-tenant"}}))
+			},
+			func(p *fakeProvider, _ LoginConfig) string { return p.URL },
+		},
+		{
+			"no metadata",
+			func(p *fakeProvider) {
+				p.route("/mcp", challengeWith(`Bearer`))
+				p.route(prmPath, http.NotFound)
+			},
+			func(_ *fakeProvider, cfg LoginConfig) string { return cfg.ServerURL },
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p, d := newCIMDProvider(t)
+			tc.setup(p)
+			cfg, out, _ := cimdLogin(t, p, d)
+			if _, err := Login(cfg); err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			want := tc.want(p, cfg)
+			stored, _ := loadDiscovery(cfg.DiscoveryPath)
+			if got := p.authorizeReq.Get("resource"); got != want {
+				t.Errorf("authorization resource = %q, want %q", got, want)
+			}
+			if got := p.tokenForm.Get("resource"); got != want {
+				t.Errorf("token resource = %q, want %q", got, want)
+			}
+			if stored == nil || stored.Resource != want {
+				t.Errorf("stored resource = %+v, want %q", stored, want)
+			}
+		})
+	}
+}
+
+// A result a client metadata document login stored is not a client that
+// "oauth": {} registered, even with the same port and server.
+func TestARegistrationIsNotTakenFromADocumentLogin(t *testing.T) {
+	p, d := newCIMDProvider(t)
+	port := freePort(t)
+	cfg, out, _ := cimdLogin(t, p, d)
+	cfg.Settings.CallbackPort = port
+	if _, err := Login(cfg); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+
+	cfg.Settings = Settings{CallbackPort: port}
+	if _, err := Login(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if n := p.hitsOn("/register"); n != 1 {
+		t.Errorf("registrations = %d, want 1 (the document's URL was reused as a registered client)", n)
+	}
+	if got := p.tokenForm.Get("client_id"); got != "registered-client" {
+		t.Errorf("client_id = %q, want the registered one", got)
+	}
 }
 
 // Every other client sends no resource, and its stored result has none.
