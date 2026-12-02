@@ -6,6 +6,31 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Added
+
+- **`oauth.clientMetadataUrl`: log in with a Client ID Metadata Document**
+  (ADR-0010). The document's URL is sent as the `client_id` of a public
+  client, for servers that take such documents and admit only the URLs their
+  administrators allow. The endpoints and scopes are discovered; nothing is
+  registered.
+  - The login stops before opening a browser when the authorization server
+    does not publish support for documents or for `iss`, or its metadata
+    names another issuer than the one it was found for.
+  - mcp-bridge fetches the document and checks it as the authorization server
+    will — `client_id`, `client_name`, a matching redirect URI (a loopback URI
+    without a port matches any port), no secret, method `none` — and stops on
+    a mismatch, a redirect or a non-200 answer, saying what to change. A
+    document it cannot reach only warns.
+  - The authorization response's `iss` must match the authorization server,
+    or the code is sent nowhere.
+  - `resource` (RFC 8707) is sent with the authorization request, the code
+    exchange and every renewal of such a login. Other configurations send
+    none, as before.
+  - Not yet run against a real server.
+- [Client ID Metadata Document setup](docs/en/reference/cimd-setup.md):
+  publishing a document, what to ask a server's administrators to allow, and
+  reading the login's checks.
+
 ## [0.4.5] - 2026-11-29
 
 ### Changed

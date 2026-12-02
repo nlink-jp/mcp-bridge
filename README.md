@@ -8,7 +8,9 @@ Connect stdio-only MCP clients to Streamable HTTP MCP servers that require a
 > Microsoft Entra ID was run by a user against Microsoft Agent 365 in their
 > tenant — login, tool listing and token renewal; see the
 > [Entra ID guide](docs/en/reference/entra-setup.md). The pre-registered OAuth
-> route for GitHub Apps has not been exercised end to end.
+> route for GitHub Apps has not been exercised end to end, and the route for
+> Client ID Metadata Documents has been run only against a stand-in server,
+> not a real one.
 
 ## Who this is for
 
@@ -20,6 +22,15 @@ mcp-bridge covers the gap: providers that **do not support DCR** and instead
 require an OAuth app you register yourself, with a fixed `client_id`,
 `client_secret`, and redirect URI. In practice that means the official Slack
 MCP server, GitHub Apps, Microsoft Entra ID, and similar enterprise SaaS.
+
+It also covers servers that accept only a **Client ID Metadata Document** — a
+JSON description of the client, published at an `https` URL that is itself the
+`client_id` — and admit only the document URLs their administrators allow.
+There you publish a document of your own, or your organization does, and ask
+the server's administrators to allow its URL; the
+[Client ID Metadata Document setup](docs/en/reference/cimd-setup.md) walks
+through it. Do not use another client's document, such as Claude Code's: the
+consent screen would show that client's name for a connection it does not make.
 
 **This requires administrative access to the provider.** You must be able to
 create an OAuth app in its admin console, declare its scopes, and register a
@@ -141,6 +152,13 @@ load time, so a typo fails loudly instead of being silently ignored.
         "callbackPort": 8080
       }
     },
+    "tracker": {
+      "url": "https://tracker.example.com/api/v1/mcp",
+      "oauth": {
+        "clientMetadataUrl": "https://example.org/mcp-bridge/client-metadata.json",
+        "scopes": ["access_as_user", "offline_access"]
+      }
+    },
     "discovered": {
       "url": "https://mcp.example.com/v1/mcp",
       "oauth": {}
@@ -169,12 +187,16 @@ Authentication is chosen by which key is present:
 | `tokenCommand` | Run an external command to obtain a Bearer token |
 | `oauth` with `clientId` and both URLs | OAuth2 authorization_code against a pre-registered client |
 | `oauth` with `clientId` and no URLs | The same client, with the endpoints and scopes taken from what the server publishes |
+| `oauth` with `clientMetadataUrl` | A Client ID Metadata Document: its URL is the `client_id` of a public client, and the endpoints and scopes are taken from what the server publishes |
 | `oauth: {}` | OAuth2 with endpoints discovered and a client registered automatically (RFC 7591) |
 
-An `oauth` block with anything in it needs `clientId`. `authorizeUrl` and
-`tokenUrl` are written together or left out together. Without them there can
-be no `clientSecret`: a secret is sent only to a token endpoint written in the
-file, never to a discovered one.
+An `oauth` block with anything in it needs `clientId` or `clientMetadataUrl`,
+not both. `authorizeUrl` and `tokenUrl` are written together or left out
+together. Without them there can be no `clientSecret`: a secret is sent only to
+a token endpoint written in the file, never to a discovered one. A block with
+`clientMetadataUrl` has none of `clientSecret`, `authorizeUrl` and `tokenUrl`,
+its `clientAuthMethod` can only be `"none"`, and its `extraParams` cannot set
+`resource`.
 
 `oauth` and `tokenCommand` are mutually exclusive. `headers` is not: it
 accompanies either of them rather than replacing them, which is how a server
@@ -316,6 +338,31 @@ A URL that discovery is handed is used only if it is `https`, unless the
 configured `url` is itself `http`. The login and the token refresh do not
 follow a redirect from `https` to anything else.
 
+**Client ID Metadata Documents.** With `clientMetadataUrl`, the document's URL
+is sent as the `client_id` and nothing is registered. The login stops before
+opening a browser unless the authorization server publishes that it accepts
+such documents (`client_id_metadata_document_supported`) and that it puts `iss`
+in its responses (`authorization_response_iss_parameter_supported`), and unless
+its metadata names the issuer it was found for. mcp-bridge then fetches the
+document and checks it the way the authorization server will: its `client_id`
+is its own URL, it has a `client_name`, one of its `redirect_uris` matches the
+redirect URI of this login (a loopback URI listed without a port matches any
+port), it holds no secret, and its authentication method is `none`. When it
+does not fit, or the URL answers with a redirect or anything but 200, the login
+stops and says what to change — the authorization server would refuse it on its
+own error page and never return. When this machine cannot reach the document at
+all, the login warns and goes on, since the authorization server may reach it.
+
+The authorization response must carry an `iss` equal to that issuer, or the
+code is sent nowhere. A document's URL is the same `client_id` at every
+authorization server, so an authorization server named by a hostile MCP server
+could forward the request to a genuine one; `iss` is what shows which one
+answered. The `resource` parameter (RFC 8707) goes with the authorization
+request, the code exchange and every renewal; it is the `resource` in the
+server's metadata, or the configured `url`. Each login fetches the document from
+your machine, so whoever hosts it sees your IP address and when you log in.
+Update mcp-bridge before adding the key: older versions reject it as unknown.
+
 **The https callback.** Some providers — Slack in particular — reject an
 `http://` loopback redirect URI when the OAuth app is registered. Setting
 `"callbackScheme": "https"` makes the listener present an ephemeral
@@ -367,6 +414,9 @@ client that uses such a server.
 - [Entra ID setup](docs/en/reference/entra-setup.md) — a pre-registered client
   with everything else discovered, with what a Microsoft Agent 365 server
   answered in a user's tenant
+- [Client ID Metadata Document setup](docs/en/reference/cimd-setup.md) —
+  publishing a document, what the server's administrators are asked to allow,
+  and how to read what the login checks
 - [Design decisions](docs/en/adr/) — why the OAuth settings are explicit
   (0001), why a failed request is always answered (0002), why a token with no
   refresh has no expiry we can act on (0003), why there is one strictly
@@ -374,9 +424,11 @@ client that uses such a server.
   rather than left unverified (0005), why a pre-registered client can take
   its endpoints and scopes from what the server publishes (0006), why
   bridges for one server renew its token one at a time (0007), why both
-  MCP protocol eras pass through unchanged (0008), and why the discovery
+  MCP protocol eras pass through unchanged (0008), why the discovery
   probe sends the shared module's opening rather than its own `initialize`
-  (0009)
+  (0009), and why a Client ID Metadata Document is checked before the browser
+  opens and the authorization response tied to its authorization server
+  (0010)
 - [RFP](docs/en/mcp-bridge-rfp.md) — the scope decision and what is
   deliberately out of it
 

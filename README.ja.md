@@ -7,7 +7,8 @@ Streamable HTTP MCP サーバへ接続するためのブリッジ。
 > 検証済み。Microsoft Entra ID で保護されたサーバへの経路は、利用者が自分のテナントの
 > Microsoft Agent 365 に対して実行し、ログイン、ツールの取得、トークンの更新が動いています
 > （[Entra ID の手順](docs/ja/reference/entra-setup.ja.md)）。GitHub Apps に対する
-> 事前登録 OAuth 経路は、通しでは検証していません。
+> 事前登録 OAuth 経路は、通しでは検証していません。Client ID Metadata Document の経路は、
+> 試験用の模擬サーバでだけ動かしており、実サーバでは確かめていません。
 
 ## 対象となる状況
 
@@ -18,6 +19,14 @@ Claude Code は `type: "http"` の MCP サーバを OAuth Dynamic Client Registr
 mcp-bridge が埋めるのはその隙間 — **DCR に非対応**で、自分で登録した OAuth アプリ
 （固定の `client_id` / `client_secret` / redirect URI）を要求するプロバイダです。
 具体的には Slack 公式 MCP サーバ、GitHub Apps、Microsoft Entra ID などが該当します。
+
+**Client ID Metadata Document** だけを受け付け、管理者が許可した文書の URL しか通さない
+サーバも対象です。Client ID Metadata Document は、クライアントの情報を書いた JSON を `https` の
+URL で公開し、その URL をそのまま `client_id` とするものです。この場合は、自分か組織で文書を
+公開し、その URL の許可をサーバの管理者に依頼します。手順は
+[Client ID Metadata Document のセットアップ](docs/ja/reference/cimd-setup.ja.md) にあります。
+Claude Code など他のクライアントの文書は使わないでください。そのクライアントが行っていない接続に、
+同意画面がそのクライアントの名前を出すことになります。
 
 **対象プロバイダの管理者権限が必要です。** 管理コンソールで OAuth アプリを作成し、
 スコープを宣言し、redirect URI を登録できる必要があります。それができない場合、
@@ -134,6 +143,13 @@ typo は黙って無視されずにエラーになります。
         "callbackPort": 8080
       }
     },
+    "tracker": {
+      "url": "https://tracker.example.com/api/v1/mcp",
+      "oauth": {
+        "clientMetadataUrl": "https://example.org/mcp-bridge/client-metadata.json",
+        "scopes": ["access_as_user", "offline_access"]
+      }
+    },
     "discovered": {
       "url": "https://mcp.example.com/v1/mcp",
       "oauth": {}
@@ -162,11 +178,14 @@ typo は黙って無視されずにエラーになります。
 | `tokenCommand` | 外部コマンドを実行して Bearer トークンを取得 |
 | `oauth`（`clientId` と URL 2つ） | 事前登録クライアントに対する OAuth2 authorization_code |
 | `oauth`（`clientId` があり URL 無し） | 同じクライアントで、エンドポイントとスコープをサーバの公開情報から決める |
+| `oauth`（`clientMetadataUrl` あり） | Client ID Metadata Document。その URL を `client_id` とする公開クライアントで、エンドポイントとスコープをサーバの公開情報から決める |
 | `oauth: {}` | エンドポイントを discovery し、クライアントを自動登録（RFC 7591） |
 
-中身のある `oauth` ブロックには `clientId` が必要です。`authorizeUrl` と `tokenUrl` は、
-両方書くか、両方省きます。省いたときは `clientSecret` を書けません。シークレットを送るのは
-設定ファイルに書いたトークンエンドポイントだけで、discovery で得た先には送りません。
+中身のある `oauth` ブロックには `clientId` か `clientMetadataUrl` のどちらか一方が必要です。
+`authorizeUrl` と `tokenUrl` は、両方書くか、両方省きます。省いたときは `clientSecret` を書けません。
+シークレットを送るのは設定ファイルに書いたトークンエンドポイントだけで、discovery で得た先には
+送りません。`clientMetadataUrl` のブロックには `clientSecret`・`authorizeUrl`・`tokenUrl` を書けず、
+`clientAuthMethod` は `"none"` だけ、`extraParams` で `resource` は指定できません。
 
 排他なのは `oauth` と `tokenCommand` の間だけです。`headers` は排他ではなく、
 どちらかを置き換えるのではなく併存します — オプションをリクエストヘッダで受け取る
@@ -296,6 +315,25 @@ discovery は、サーバが求めるスコープを要求します。401 チャ
 discovery で得た URL は `https` の場合だけ使います。例外は、設定の `url` 自体が `http` の
 ときです。ログインとトークンの更新は、`https` から `https` 以外へのリダイレクトに従いません。
 
+**Client ID Metadata Document。** `clientMetadataUrl` の場合は、文書の URL を `client_id` として
+送り、何も登録しません。認可サーバが、文書を受け付けること（`client_id_metadata_document_supported`）と、
+応答に `iss` を付けること（`authorization_response_iss_parameter_supported`）を公開していない場合、
+またはメタデータが、見つけたときの識別子と違う issuer を名乗る場合は、ブラウザを開く前に止まります。
+続いて mcp-bridge が文書を取得し、認可サーバと同じように確かめます。`client_id` が文書自身の URL で
+あること、`client_name` があること、`redirect_uris` のどれかがこのログインの redirect URI に合うこと
+（ポートを書かずに載せた loopback の URI は、どのポートにも合います）、秘密を含まないこと、認証方式が
+`none` であることです。合わないとき、または URL がリダイレクトや 200 以外を返すときは、直し方を示して
+止まります。認可サーバは自分のエラー画面で拒否し、mcp-bridge には戻らないからです。この機械から文書に
+まったく届かないときは、認可サーバからは届くかもしれないので、警告して続けます。
+
+認可応答には、その issuer と同じ `iss` が要ります。無いか違うときは、認可コードをどこにも送りません。
+文書の URL はどの認可サーバに対しても同じ `client_id` になるので、悪意のある MCP サーバが示す認可サーバが、
+要求を本物の認可サーバへ転送できてしまいます。どちらが応答したかを示すのが `iss` です。`resource`
+パラメータ（RFC 8707）は、認可要求、コード交換、毎回の更新に付けます。値はサーバのメタデータの
+`resource`、無ければ設定の `url` です。ログインのたびにこの機械から文書を取得するので、文書の置き場所の
+運営者には、利用者の IP アドレスとログインの時刻が分かります。このキーを追加する前に mcp-bridge を
+更新してください。古い版は未知のキーとして拒否します。
+
 **https コールバック。** 一部のプロバイダ——特に Slack——は OAuth アプリ登録時に `http://` の
 ループバック redirect URI を拒否します。`"callbackScheme": "https"` を指定するとリスナーは
 メモリ外に出ないエフェメラル自己署名証明書を提示し、redirect URI には（IP リテラルを拒否する
@@ -339,13 +377,16 @@ mcp-bridge はサーバに拒否されるまでそのまま使います。ここ
   成立しない理由、成立する2経路、tool 露出の絞り方
 - [Entra ID セットアップ](docs/ja/reference/entra-setup.ja.md) — 事前登録クライアントで、
   他はすべて discovery する構成。利用者のテナントで Microsoft Agent 365 のサーバが返した内容つき
+- [Client ID Metadata Document のセットアップ](docs/ja/reference/cimd-setup.ja.md) — 文書の公開の仕方、
+  サーバの管理者に許可を依頼する内容、ログインが確かめることの読み方
 - [設計判断](docs/ja/adr/) — OAuth 設定を明示的にした理由 (0001)、失敗したリクエストに
   必ず応答する理由 (0002)、refresh を持たないトークンに対処可能な期限が存在しない理由 (0003)、
   設定ファイルを strict decode の JSON 1本にした理由 (0004)、機器の証明書を検証なしにせず
   固定する理由 (0005)、事前登録クライアントのエンドポイントとスコープをサーバの公開情報から
   決められるようにした理由 (0006)、同じサーバの bridge がトークンを 1 本ずつ更新する理由 (0007)、
   MCP のプロトコルの二つの時代をそのまま通す理由 (0008)、探索の打診が自前の `initialize` ではなく
-  共通モジュールの開始の要求を送る理由 (0009)
+  共通モジュールの開始の要求を送る理由 (0009)、Client ID Metadata Document をブラウザを開く前に
+  確かめ、認可応答をその認可サーバに結びつける理由 (0010)
 - [RFP](docs/ja/mcp-bridge-rfp.ja.md) — スコープ判断と、意図的に外したもの
 
 ## ビルド
