@@ -270,7 +270,9 @@ What actually delivers value in practice is one thing: connecting a stdio client
 
 **Redefining what gets extracted** — What should be extracted is not a *proxy* (in the MITM sense) but a **transport bridge** (stdio to Streamable HTTP plus OAuth). Unless the name states the reality plainly, the same growth happens again. Measured by line count, the bridge side is about 2,600 lines and the discarded side about 2,550 — almost an even split. The heart of what is kept is the OAuth implementation, around 1,500 lines, and it is the most valuable asset in the repository.
 
-**Narrowing the scope** — Because Claude Code handles `type: "http"` with DCR-based OAuth directly, defining this as "a bridge for HTTP MCP servers in general" leaves little value. Restricting it to providers that lack DCR and demand a pre-registered confidential client leaves a narrow but solid purpose. *(ADR-0010, 2026-12-02: a Client ID Metadata Document URL allowed by the server's administrators is a form of that pre-registration, with a public client.)*
+**Narrowing the scope** — Because Claude Code handles `type: "http"` with DCR-based OAuth directly, defining this as "a bridge for HTTP MCP servers in general" leaves little value. Restricting it to providers that lack DCR and demand a pre-registered confidential client leaves a narrow but solid purpose.
+
+- *Amended by ADR-0010 (2026-12-02):* a Client ID Metadata Document URL allowed by the server's administrators is a form of that pre-registration, with a public client.
 
 **Choosing a direction** — Four options were considered:
 

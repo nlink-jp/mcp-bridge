@@ -132,7 +132,11 @@ docs/en/, docs/ja/           Three-layer docs (adr / reference / history);
   the document URL as `Discovered.ClientID` (other configured clients store
   none) because `run` compares it with the configuration —
   `TestLoginAndSessionWithAClientMetadataDocument` runs a real login into a
-  session so a field the login forgets to store shows. Do not extend the
+  session so a field the login forgets to store shows. A stored result with
+  a `Resource` is a document login's: `"oauth": {}` does not reuse it as a
+  registration, and `oauthProvider` for any other configuration refuses it.
+  Document members are read by exact name (`parseMetadataDocument`), since
+  `encoding/json` ignores case. Do not extend the
   `issuer`/`iss` checks or `resource` to other configurations: see the next
   item.
 - **Three things the MCP specification asks for are left out on purpose**

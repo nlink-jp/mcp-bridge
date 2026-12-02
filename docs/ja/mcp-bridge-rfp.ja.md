@@ -270,7 +270,9 @@ Reason: 単機能でパイプ的に他ツールへ繋がる CLI であり、抽�
 
 **抽出対象の再定義** — 抽出すべきは *proxy*（MITM）ではなく **transport bridge**（stdio ⇄ Streamable HTTP + OAuth）であると整理した。名前で実態を正しく言い切らないと同じ肥大化を繰り返すため。コード量の実測では、ブリッジとして必要な部分が約 2,600 行、捨てられる部分が約 2,550 行でほぼ半分ずつ。残す側の中心である OAuth 実装（約 1,500 行）が最も価値の高い資産。
 
-**守備範囲の限定** — Claude Code が `type: "http"` を DCR ベース OAuth で直接扱えるため、「HTTP MCP 全般の橋渡し」と定義すると存在価値が薄い。DCR 非対応で事前登録 confidential client を要求するプロバイダに絞ることで、狭いが確実な価値が残ると判断した。*（ADR-0010、2026-12-02: サーバの管理者が許可した Client ID Metadata Document の URL も、公開クライアントによるこの事前登録の一種とする。）*
+**守備範囲の限定** — Claude Code が `type: "http"` を DCR ベース OAuth で直接扱えるため、「HTTP MCP 全般の橋渡し」と定義すると存在価値が薄い。DCR 非対応で事前登録 confidential client を要求するプロバイダに絞ることで、狭いが確実な価値が残ると判断した。
+
+- *ADR-0010 で改めた（2026-12-02）:* サーバの管理者が許可した Client ID Metadata Document の URL も、公開クライアントによるこの事前登録の一種とする。
 
 **方針の選択** — 以下の 4 案を検討:
 
