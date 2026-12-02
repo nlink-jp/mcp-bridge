@@ -22,6 +22,8 @@ func TestEveryOAuthSettingReachesTheLogin(t *testing.T) {
 		CallbackScheme:   "https",
 		CallbackHost:     "localhost",
 		ClientAuthMethod: "basic",
+
+		ClientMetadataURL: "https://example.org/client.json",
 	}
 	// The fixture itself must set every field, or a new one would pass unseen.
 	in := reflect.ValueOf(*block)
@@ -31,13 +33,21 @@ func TestEveryOAuthSettingReachesTheLogin(t *testing.T) {
 		}
 	}
 
+	// Settings the login fills from discovery, not from the configuration.
+	fromDiscovery := map[string]bool{"Resource": true}
+
 	out := reflect.ValueOf(oauthSettings(&config.Server{OAuth: block}))
 	for i := 0; i < out.NumField(); i++ {
+		field := out.Type().Field(i).Name
+		if fromDiscovery[field] {
+			continue
+		}
 		if out.Field(i).IsZero() {
-			t.Errorf("oauth.Settings.%s was not filled from the config", out.Type().Field(i).Name)
+			t.Errorf("oauth.Settings.%s was not filled from the config", field)
 		}
 	}
-	if in.NumField() != out.NumField() {
-		t.Errorf("config.OAuth has %d fields and oauth.Settings has %d: one of them is not carried", in.NumField(), out.NumField())
+	if in.NumField() != out.NumField()-len(fromDiscovery) {
+		t.Errorf("config.OAuth has %d fields and oauth.Settings has %d besides those from discovery: one of them is not carried",
+			in.NumField(), out.NumField()-len(fromDiscovery))
 	}
 }

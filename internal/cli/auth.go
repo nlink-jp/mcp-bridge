@@ -122,6 +122,9 @@ func oauthProvider(srv *config.Server, name string, logs io.Writer) (*oauth.Prov
 		TokensPath: tokensPath,
 		Logs:       logs,
 	}
+	if o := srv.OAuth; o != nil && o.ClientMetadataURL != "" {
+		return metadataDocumentProvider(srv, name, o.ClientMetadataURL, cfg)
+	}
 	if o := srv.OAuth; o != nil {
 		cfg.TokenURL = o.TokenURL
 		cfg.ClientID = o.ClientID
@@ -171,6 +174,41 @@ func oauthProvider(srv *config.Server, name string, logs io.Writer) (*oauth.Prov
 	return oauth.NewProvider(cfg)
 }
 
+// metadataDocumentProvider supplies tokens for a client named by a Client ID
+// Metadata Document (ADR-0010). Its endpoints are always discovered, so they
+// and the resource its renewals send come from what the login stored. A
+// stored result for another client, or one without a resource, belongs to a
+// login made before the configuration named this document.
+func metadataDocumentProvider(srv *config.Server, name, documentURL string, cfg oauth.ProviderConfig) (*oauth.Provider, error) {
+	discoveryPath, err := config.DiscoveryPath(name)
+	if err != nil {
+		return nil, err
+	}
+	discovered, ok := oauth.LoadDiscovered(discoveryPath)
+	if !ok {
+		return nil, fmt.Errorf("server %q has no OAuth endpoints configured and nothing was discovered yet: run \"mcp-bridge login %s\"", name, name)
+	}
+	if discovered.ClientID != documentURL {
+		return nil, fmt.Errorf("the login stored for %q was made for another client than the client metadata document %s: run \"mcp-bridge login %s\"",
+			name, documentURL, name)
+	}
+	if discovered.Resource == "" {
+		return nil, fmt.Errorf("the login stored for %q records no resource, which a client metadata document login sends with every renewal: run \"mcp-bridge login %s\"",
+			name, name)
+	}
+	if discovered.TokenURL != "" {
+		if err := oauth.CheckDiscoveredURL(discovered.TokenURL, srv.URL); err != nil {
+			return nil, fmt.Errorf("the token endpoint stored for %q cannot be used: %w (run \"mcp-bridge login %s\" to discover it again)",
+				name, err, name)
+		}
+	}
+	cfg.TokenURL = discovered.TokenURL
+	cfg.ClientID = documentURL
+	cfg.ClientAuthMethod = "none"
+	cfg.Resource = discovered.Resource
+	return oauth.NewProvider(cfg)
+}
+
 // oauthSettings maps the config block onto the login flow's own settings.
 func oauthSettings(srv *config.Server) oauth.Settings {
 	o := srv.OAuth
@@ -188,5 +226,7 @@ func oauthSettings(srv *config.Server) oauth.Settings {
 		CallbackScheme:   o.CallbackScheme,
 		CallbackHost:     o.CallbackHost,
 		ClientAuthMethod: o.ClientAuthMethod,
+
+		ClientMetadataURL: o.ClientMetadataURL,
 	}
 }
