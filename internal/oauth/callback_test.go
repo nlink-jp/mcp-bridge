@@ -62,7 +62,7 @@ func TestLocalhostCallbackAnswersOnBothLoopbackAddresses(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cb.close()
-	cb.expect("the-state")
+	cb.expect("the-state", "")
 
 	_, port, _ := net.SplitHostPort(strings.TrimSuffix(strings.TrimPrefix(cb.redirectURI, "http://"), "/callback"))
 	for _, addr := range []string{"127.0.0.1", "[::1]"} {

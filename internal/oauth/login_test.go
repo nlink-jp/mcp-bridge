@@ -31,6 +31,7 @@ type fakeProvider struct {
 	authorizeError string // when set, /authorize redirects with an error
 	noRegistration bool   // when true, metadata omits registration_endpoint
 	clientSecret   string // returned by dynamic registration
+	issParam       string // when set, /authorize adds it as the response's iss
 
 	// routes are served ahead of the built-in handlers, so a test can add the
 	// MCP endpoint and metadata documents a particular provider publishes, or
@@ -107,6 +108,7 @@ func newFakeProvider(t *testing.T) *fakeProvider {
 		p.authorizeReq = query
 		p.challenge = query.Get("code_challenge")
 		authErr := p.authorizeError
+		iss := p.issParam
 		p.mu.Unlock()
 
 		back, err := url.Parse(query.Get("redirect_uri"))
@@ -115,6 +117,9 @@ func newFakeProvider(t *testing.T) *fakeProvider {
 			return
 		}
 		params := url.Values{"state": {query.Get("state")}}
+		if iss != "" {
+			params.Set("iss", iss)
+		}
 		if authErr != "" {
 			params.Set("error", authErr)
 			params.Set("error_description", "the user said no")

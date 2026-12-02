@@ -32,6 +32,15 @@ type Discovered struct {
 	// ServerURL is the MCP endpoint the result was discovered for. A result
 	// for another URL describes another server, however alike the name.
 	ServerURL string `json:"server_url,omitempty"`
+	// Resource is the resource indicator (RFC 8707) a client metadata
+	// document login sends, and its renewals with it (ADR-0010). Empty for
+	// every other kind of client.
+	Resource string `json:"resource,omitempty"`
+
+	// issuer is the authorization server's issuer, which a client metadata
+	// document login requires the authorization response's iss to equal. It
+	// is not stored: renewals have no authorization response.
+	issuer string
 
 	// report is how the result came about, for the login to print. It is not
 	// stored: a later session has no use for it.
@@ -43,14 +52,16 @@ type discoveryReport struct {
 	issuer       string // the authorization server
 	namedBy      string // the metadata document that named it; "" when found on the server's own host
 	client       string // one of the client* values below
+	resource     string // the resource indicator sent; "" when none is
 	scopeSource  string // one of the scopesFrom* values; "" when nothing listed any
 	addedOffline bool   // offline_access was added to what the source listed
 }
 
 const (
-	clientConfigured = "configured"
-	clientRegistered = "registered"
-	clientReused     = "reused"
+	clientConfigured       = "configured"
+	clientRegistered       = "registered"
+	clientReused           = "reused"
+	clientMetadataDocument = "metadata document"
 )
 
 // merge overlays explicitly configured settings on discovered ones. What the
@@ -85,10 +96,14 @@ type discoveryRequest struct {
 	redirectURI string
 	// clientID is the pre-registered client from the configuration. Empty
 	// means there is none and discovery registers one.
-	clientID  string
-	cachePath string
-	client    *http.Client
-	out       io.Writer
+	clientID string
+	// metadataDocument says clientID is the URL of a Client ID Metadata
+	// Document (ADR-0010): the authorization server must accept one, and
+	// must tie its responses to itself.
+	metadataDocument bool
+	cachePath        string
+	client           *http.Client
+	out              io.Writer
 	// probeTimeout bounds the wait for the probe's answer; zero means
 	// defaultProbeTimeout. Tests shorten it.
 	probeTimeout time.Duration
@@ -175,7 +190,23 @@ func discover(req discoveryRequest) (*Discovered, error) {
 		},
 	}
 
-	if req.clientID == "" {
+	switch {
+	case req.metadataDocument:
+		if err := checkMetadataDocumentSupport(found); err != nil {
+			return nil, err
+		}
+		// Stored, unlike a configured client's ID: the bridge that renews
+		// compares it with the configuration to tell a login made for
+		// another client.
+		discovered.ClientID = req.clientID
+		discovered.Resource = found.resource
+		if discovered.Resource == "" {
+			discovered.Resource = req.serverURL
+		}
+		discovered.issuer = meta.Issuer
+		discovered.report.client = clientMetadataDocument
+		discovered.report.resource = discovered.Resource
+	case req.clientID == "":
 		discovered.ClientID, discovered.ClientSecret, err = registerClient(req, meta)
 		if err != nil {
 			return nil, err
@@ -203,6 +234,39 @@ type authServerMetadata struct {
 	TokenEndpoint         string   `json:"token_endpoint"`
 	RegistrationEndpoint  string   `json:"registration_endpoint"`
 	ScopesSupported       []string `json:"scopes_supported"`
+
+	ClientIDMetadataDocumentSupported          bool `json:"client_id_metadata_document_supported"`
+	AuthorizationResponseIssParameterSupported bool `json:"authorization_response_iss_parameter_supported"`
+}
+
+// checkMetadataDocumentSupport requires what a login with a client metadata
+// document relies on from the authorization server (ADR-0010).
+//
+// The document's URL is the same client_id at every authorization server, so
+// an authorization server named by a hostile MCP server can forward the
+// request to a genuine one and collect the code it returns. What tells the
+// two apart is the iss in the authorization response, compared with an
+// issuer that is the one the authorization server was named by.
+func checkMetadataDocumentSupport(found *located) error {
+	meta := found.meta
+	if !meta.ClientIDMetadataDocumentSupported {
+		return fmt.Errorf("%s does not publish client_id_metadata_document_supported, so it cannot be counted on "+
+			"to accept a client metadata document URL as the client_id. If its administrators have registered "+
+			"this URL as a client, write it in oauth.clientId instead of oauth.clientMetadataUrl", found.issuer)
+	}
+	if meta.Issuer != found.issuer {
+		return fmt.Errorf("the authorization server metadata found for %s names its issuer %q. "+
+			"Metadata that names another issuer than the one it was found for cannot be used with a client "+
+			"metadata document: the authorization response could not be tied to this authorization server",
+			found.issuer, meta.Issuer)
+	}
+	if !meta.AuthorizationResponseIssParameterSupported {
+		return fmt.Errorf("%s does not publish authorization_response_iss_parameter_supported. With a client "+
+			"metadata document the client_id is the same at every authorization server, and only the iss in "+
+			"the authorization response shows which one answered, so mcp-bridge does not log in without it",
+			found.issuer)
+	}
+	return nil
 }
 
 // located is what finding the authorization server yields: its metadata, and
@@ -219,6 +283,9 @@ type located struct {
 	namedBy         string
 	challengeScopes []string
 	resourceScopes  []string
+	// resource is the resource identifier of the server's metadata, when it
+	// was fetched; "" when it was not.
+	resource string
 }
 
 // findAuthServer locates the authorization server in the order the MCP
@@ -258,6 +325,7 @@ func findAuthServer(req discoveryRequest) (*located, error) {
 	// The server's own scopes hold whichever authorization server ends up
 	// being used, so they outlive a failure to reach the one it named.
 	var resourceScopes []string
+	var resourceID string
 	for _, candidate := range candidates {
 		resource, err := fetchResourceMetadata(req, candidate)
 		if mismatch := (*resourceMismatchError)(nil); errors.As(err, &mismatch) {
@@ -271,6 +339,7 @@ func findAuthServer(req discoveryRequest) (*located, error) {
 			continue
 		}
 		resourceScopes = resource.ScopesSupported
+		resourceID = resource.Resource
 		issuer := resource.AuthorizationServers[0]
 		meta, err := fetchAuthServerMetadata(req, issuer)
 		if err != nil {
@@ -283,6 +352,7 @@ func findAuthServer(req discoveryRequest) (*located, error) {
 			namedBy:         candidate,
 			challengeScopes: probe.scopes,
 			resourceScopes:  resource.ScopesSupported,
+			resource:        resource.Resource,
 		}, nil
 	}
 
@@ -303,7 +373,7 @@ func findAuthServer(req discoveryRequest) (*located, error) {
 		return nil, fmt.Errorf("could not discover the authorization server. %s\nTried:\n  - %s",
 			remedy, strings.Join(attempts, "\n  - "))
 	}
-	return &located{meta: meta, issuer: origin, challengeScopes: probe.scopes, resourceScopes: resourceScopes}, nil
+	return &located{meta: meta, issuer: origin, challengeScopes: probe.scopes, resourceScopes: resourceScopes, resource: resourceID}, nil
 }
 
 // resourceMetadata is OAuth 2.0 Protected Resource Metadata (RFC 9728), as far

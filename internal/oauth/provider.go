@@ -23,6 +23,9 @@ type ProviderConfig struct {
 	ClientID         string
 	ClientSecret     string
 	ClientAuthMethod string
+	// Resource is the resource indicator (RFC 8707) a renewal sends; empty
+	// sends none. A client metadata document login has one (ADR-0010).
+	Resource string
 
 	HTTPClient *http.Client
 	Now        func() time.Time
@@ -208,12 +211,16 @@ func (p *Provider) renew(sent string) (string, error) {
 	if p.cfg.TokenURL == "" {
 		return "", fmt.Errorf("refreshing the token for %q failed (run \"mcp-bridge login %s\" to log in again): no token endpoint is configured", name, name)
 	}
+	form := url.Values{
+		"grant_type":    {"refresh_token"},
+		"refresh_token": {sent},
+	}
+	if p.cfg.Resource != "" {
+		form.Set("resource", p.cfg.Resource)
+	}
 	fresh, err := exchange(tokenRequest{
-		client: p.cfg.HTTPClient,
-		form: url.Values{
-			"grant_type":    {"refresh_token"},
-			"refresh_token": {sent},
-		},
+		client:           p.cfg.HTTPClient,
+		form:             form,
 		tokenURL:         p.cfg.TokenURL,
 		clientID:         p.cfg.ClientID,
 		clientSecret:     p.cfg.ClientSecret,

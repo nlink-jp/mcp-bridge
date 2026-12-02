@@ -38,6 +38,15 @@ type Settings struct {
 	CallbackScheme   string
 	CallbackHost     string // "" follows the scheme: 127.0.0.1 for http, localhost for https
 	ClientAuthMethod string
+
+	// ClientMetadataURL names a Client ID Metadata Document (ADR-0010). Its
+	// URL is the client_id, the client is public, and the endpoints are
+	// always discovered.
+	ClientMetadataURL string
+	// Resource is the resource indicator (RFC 8707) sent with the
+	// authorization request and the code exchange. Discovery sets it for a
+	// client metadata document; it is empty for every other client.
+	Resource string
 }
 
 // complete reports whether the settings name the endpoints as well as the
@@ -90,21 +99,41 @@ func Login(cfg LoginConfig) (*Tokens, error) {
 	defer callback.close()
 
 	settings := cfg.Settings
+	metadataDocument := settings.ClientMetadataURL != ""
+	if metadataDocument {
+		if settings.AuthorizeURL != "" || settings.TokenURL != "" {
+			return nil, fmt.Errorf("a client metadata document client discovers its endpoints; " +
+				"oauth.authorizeUrl and oauth.tokenUrl cannot be set beside oauth.clientMetadataUrl")
+		}
+		settings.ClientID = settings.ClientMetadataURL
+		settings.ClientSecret = ""
+		settings.ClientAuthMethod = "none"
+	}
+	var issuer string
 	if !settings.complete() {
 		discovered, err := discover(discoveryRequest{
-			serverURL:   cfg.ServerURL,
-			redirectURI: callback.redirectURI,
-			clientID:    settings.ClientID,
-			cachePath:   cfg.DiscoveryPath,
-			client:      cfg.HTTPClient,
-			out:         cfg.Out,
+			serverURL:        cfg.ServerURL,
+			redirectURI:      callback.redirectURI,
+			clientID:         settings.ClientID,
+			metadataDocument: metadataDocument,
+			cachePath:        cfg.DiscoveryPath,
+			client:           cfg.HTTPClient,
+			out:              cfg.Out,
 		})
 		if err != nil {
 			return nil, err
 		}
 		configuredScopes := len(settings.Scopes) > 0
 		settings = discovered.merge(settings)
+		settings.Resource = discovered.Resource
+		issuer = discovered.issuer
 		reportDiscovery(cfg.Out, discovered.report, settings, configuredScopes)
+	}
+
+	if metadataDocument {
+		if err := checkMetadataDocument(cfg.HTTPClient, settings.ClientMetadataURL, callback.redirectURI, cfg.Out); err != nil {
+			return nil, err
+		}
 	}
 
 	verifier, err := newCodeVerifier()
@@ -115,7 +144,7 @@ func Login(cfg LoginConfig) (*Tokens, error) {
 	if err != nil {
 		return nil, err
 	}
-	callback.expect(stateParam)
+	callback.expect(stateParam, issuer)
 
 	authURL, err := authorizeURL(settings, callback.redirectURI, stateParam, codeChallenge(verifier))
 	if err != nil {
@@ -135,14 +164,18 @@ func Login(cfg LoginConfig) (*Tokens, error) {
 	}
 
 	fmt.Fprintln(cfg.Out, "Exchanging the authorization code for tokens...")
+	form := url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {code},
+		"redirect_uri":  {callback.redirectURI},
+		"code_verifier": {verifier},
+	}
+	if settings.Resource != "" {
+		form.Set("resource", settings.Resource)
+	}
 	tokens, err := exchange(tokenRequest{
-		client: cfg.HTTPClient,
-		form: url.Values{
-			"grant_type":    {"authorization_code"},
-			"code":          {code},
-			"redirect_uri":  {callback.redirectURI},
-			"code_verifier": {verifier},
-		},
+		client:           cfg.HTTPClient,
+		form:             form,
 		tokenURL:         settings.TokenURL,
 		clientID:         settings.ClientID,
 		clientSecret:     settings.ClientSecret,
@@ -179,6 +212,11 @@ func reportDiscovery(out io.Writer, r discoveryReport, settings Settings, config
 		fmt.Fprintf(out, "Client: %s (the pre-registered one from the configuration)\n", settings.ClientID)
 	case clientRegistered:
 		fmt.Fprintf(out, "Client: %s (registered just now)\n", settings.ClientID)
+	case clientMetadataDocument:
+		fmt.Fprintf(out, "Client: %s (Client ID Metadata Document)\n", settings.ClientID)
+	}
+	if r.resource != "" {
+		fmt.Fprintf(out, "Resource: %s\n", r.resource)
 	}
 
 	source := r.scopeSource
@@ -213,6 +251,9 @@ func authorizeURL(s Settings, redirectURI, stateParam, challenge string) (string
 	for k, v := range s.ExtraParams {
 		query.Set(k, v)
 	}
+	if s.Resource != "" {
+		query.Set("resource", s.Resource)
+	}
 	if len(s.Scopes) > 0 {
 		query.Set("scope", strings.Join(s.Scopes, " "))
 	}
@@ -232,8 +273,11 @@ type callbackServer struct {
 	server      *http.Server
 
 	stateParam string
-	codes      chan string
-	errs       chan error
+	// issuer, when set, is what the authorization response's iss must be
+	// (RFC 9207). It is set for a client metadata document login only.
+	issuer string
+	codes  chan string
+	errs   chan error
 }
 
 // startCallbackServer binds the loopback listener and serves /callback.
@@ -361,8 +405,12 @@ func listenLoopbackV6(port int, out io.Writer) net.Listener {
 	return nil
 }
 
-// expect records the state parameter the callback must carry.
-func (c *callbackServer) expect(stateParam string) { c.stateParam = stateParam }
+// expect records the state parameter the callback must carry, and the
+// issuer its iss must name when there is one to check.
+func (c *callbackServer) expect(stateParam, issuer string) {
+	c.stateParam = stateParam
+	c.issuer = issuer
+}
 
 func (c *callbackServer) handle(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
@@ -373,6 +421,28 @@ func (c *callbackServer) handle(w http.ResponseWriter, r *http.Request) {
 		c.fail(w, http.StatusBadRequest, "State mismatch",
 			fmt.Errorf("the authorization callback carried the wrong state parameter, which can mean a cross-site request forgery attempt; nothing was stored"))
 		return
+	}
+
+	if c.issuer != "" {
+		// An iss that names another authorization server is the mark of a
+		// mix-up, whatever the response says. A missing one leaves a code
+		// that cannot be tied to this authorization server; an error
+		// response without one carries no code, so its error is reported.
+		iss, present := query["iss"]
+		switch {
+		case present && (len(iss) != 1 || iss[0] != c.issuer):
+			c.fail(w, http.StatusBadRequest, "Response from another authorization server",
+				fmt.Errorf("the authorization response came from %q, not from %q, the authorization server this "+
+					"login used. That can mean another authorization server forwarded the request (a mix-up), "+
+					"so the code was not sent anywhere", strings.Join(iss, ", "), c.issuer))
+			return
+		case !present && query.Get("error") == "":
+			c.fail(w, http.StatusBadRequest, "No issuer in the response",
+				fmt.Errorf("the authorization response carried no iss, although %s publishes that it sends one. "+
+					"Without it the response cannot be tied to that authorization server, so the code was not sent anywhere",
+					c.issuer))
+			return
+		}
 	}
 
 	if provider := query.Get("error"); provider != "" {
