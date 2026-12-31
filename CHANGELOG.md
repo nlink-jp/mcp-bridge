@@ -6,6 +6,12 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Fixed
+
+- Release archives no longer contain the absolute paths of the machine that built
+  them (`go build -trimpath`), and `make verify-release` refuses an
+  archive that does.
+
 ## [0.5.0] - 2026-12-02
 
 ### Added

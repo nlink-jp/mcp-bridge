@@ -28,7 +28,7 @@ PLATFORMS := darwin/arm64 linux/amd64 linux/arm64 windows/amd64
 ## build: Build the binary to dist/
 build:
 	@mkdir -p dist
-	go build $(GOFLAGS) -o dist/$(BINARY) .
+	go build -trimpath $(GOFLAGS) -o dist/$(BINARY) .
 	@scripts/codesign-darwin.sh dist/$(BINARY) "$(CODESIGN_IDENTITY)"
 
 ## build-all: Cross-compile for all platforms
@@ -36,7 +36,7 @@ build-all:
 	@mkdir -p dist
 	@for p in $(PLATFORMS); do os=$${p%/*}; arch=$${p#*/}; \
 		ext=""; [ "$$os" = windows ] && ext=".exe"; \
-		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build $(GOFLAGS) -o dist/$(BINARY)-$$os-$$arch$$ext . ; \
+		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath $(GOFLAGS) -o dist/$(BINARY)-$$os-$$arch$$ext . ; \
 	done
 	@scripts/codesign-darwin.sh dist/$(BINARY)-darwin-arm64 "$(CODESIGN_IDENTITY)" "$(BINARY)"
 
@@ -115,6 +115,7 @@ verify-release:
 		if [ "$$got" != "$$want" ]; then \
 			echo "verify-release: FAIL — $$f holds $$got; expected $$want"; exit 1; fi; \
 	done
+	@scripts/verify-build-paths.py "dist" "$(VERSION)"
 	@echo "verify-release: OK ($(VERSION), notarized, unpacks, runs, reports its version, clean linux archives)"
 
 ## install: Install to $(DESTDIR)$(PREFIX)/bin
